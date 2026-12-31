@@ -7,6 +7,8 @@ import android.graphics.drawable.AnimatedImageDrawable
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.view.View
+import android.view.WindowManager
 import android.widget.ImageView
 
 class SplashActivity : Activity() {
@@ -18,14 +20,29 @@ class SplashActivity : Activity() {
 
     override fun onCreate(saved: Bundle?) {
         super.onCreate(saved)
+        window.attributes = window.attributes.apply {
+            layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        }
         val gif = ImageDecoder.decodeDrawable(ImageDecoder.createSource(resources, R.raw.splash))
-        setContentView(ImageView(this).apply { setImageDrawable(gif) })
-        (gif as? AnimatedImageDrawable)?.start()
+        setContentView(ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            setImageDrawable(gif)
+        })
+        (gif as? AnimatedImageDrawable)?.apply { repeatCount = 0; start() }
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_FULLSCREEN or
+            View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
+            View.SYSTEM_UI_FLAG_LAYOUT_STABLE or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+            View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
     }
 
     override fun onStart() {
         super.onStart()
-        handler.postDelayed(next, 2300)
+        handler.postDelayed(next, 1900)
     }
 
     override fun onStop() {

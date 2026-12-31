@@ -5,7 +5,7 @@
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/>
     <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE"/>
     <queries><intent><action android:name="android.speech.action.RECOGNIZE_SPEECH"/></intent></queries>
-    <application android:label="ZapRemote" android:icon="@mipmap/ic_launcher" android:icon="@drawable/icon" android:theme="@style/App">
+    <application android:label="ZapRemote" android:icon="@mipmap/ic_launcher" android:theme="@android:style/Theme.Material.NoActionBar">
         <activity android:name=".SplashActivity" android:exported="true" android:screenOrientation="portrait" android:theme="@style/Splash">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
