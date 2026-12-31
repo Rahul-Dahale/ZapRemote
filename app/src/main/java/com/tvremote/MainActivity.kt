@@ -1,5 +1,14 @@
 package com.tvremote
 
+import android.net.nsd.NsdManager
+import android.net.nsd.NsdServiceInfo
+import java.net.Inet4Address
+import java.net.InetSocketAddress
+import java.net.NetworkInterface
+import java.net.Socket
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
@@ -200,23 +209,103 @@ class MainActivity : Activity() {
             arrayOf(Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_ADVERTISE), 1)
     }
 
+    private var wantBt = false
+
     private fun bluetooth() {
         if (Build.VERSION.SDK_INT >= 31 &&
-            checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) return permissions()
-        if (getSystemService(BluetoothManager::class.java).adapter?.isEnabled != true) return toast("Turn on Bluetooth first")
+            checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
+            wantBt = true
+            return permissions()
+        }
+        if (getSystemService(BluetoothManager::class.java).adapter?.isEnabled != true)
+            return startActivityForResult(Intent("android.bluetooth.adapter.action.REQUEST_ENABLE"), 3)
+        (link as? BtLink)?.let { return it.choose() }
         link?.close()
         show("Starting Bluetooth…")
         link = BtLink(this, ::show)
     }
 
+    override fun onRequestPermissionsResult(request: Int, names: Array<out String>, results: IntArray) {
+        super.onRequestPermissionsResult(request, names, results)
+        if (!wantBt) return
+        wantBt = false
+        if (results.isNotEmpty() && results.all { it == PackageManager.PERMISSION_GRANTED }) bluetooth()
+        else show("Allow Nearby devices in this app's settings")
+    }
+
+    override fun onResume() {
+        super.onResume()
+        (link as? BtLink)?.resume()
+    }
+
+    /** Lists Android TVs on this Wi-Fi, or joined to this phone's hotspot. */
     private fun wifi() {
-        val prefs = getPreferences(MODE_PRIVATE)
-        ask("TV IP address (see TV network settings)", prefs.getString("ip", "") ?: "") { ip ->
-            prefs.edit().putString("ip", ip).apply()
-            link?.close()
-            show("Connecting…")
-            link = WifiLink(ip, { done -> runOnUiThread { ask("Code shown on TV", "", done) } }, ::show)
+        val nsd = getSystemService(NsdManager::class.java)
+        val names = ArrayAdapter<String>(this, android.R.layout.simple_list_item_1)
+        val picks = ArrayList<() -> Unit>()
+        fun add(name: String, pick: () -> Unit) {
+            if (names.getPosition(name) < 0) { picks.add(pick); names.add(name) }
         }
+        val search = object : NsdManager.DiscoveryListener {
+            override fun onServiceFound(s: NsdServiceInfo) = runOnUiThread { add(s.serviceName) { resolve(nsd, s) } }
+            override fun onServiceLost(s: NsdServiceInfo) {}
+            override fun onDiscoveryStarted(type: String) {}
+            override fun onDiscoveryStopped(type: String) {}
+            override fun onStartDiscoveryFailed(type: String, error: Int) {}
+            override fun onStopDiscoveryFailed(type: String, error: Int) {}
+        }
+        nsd.discoverServices("_androidtvremote2._tcp", NsdManager.PROTOCOL_DNS_SD, search)
+        val dialog = AlertDialog.Builder(this).setTitle("Searching for TVs…")
+            .setAdapter(names) { _, i -> picks[i]() }
+            .setNeutralButton("Type IP") { _, _ ->
+                ask("TV IP address", getPreferences(MODE_PRIVATE).getString("ip", "") ?: "") { connect(it) }
+            }
+            .setNegativeButton("Cancel", null)
+            .setOnDismissListener { runCatching { nsd.stopServiceDiscovery(search) } }
+            .show()
+        scan({ ip -> add("TV at $ip") { connect(ip) } }) {
+            dialog.setTitle(if (names.count == 0) "No TV found. Is it on your hotspot?" else "Tap your TV")
+        }
+    }
+
+    private fun resolve(nsd: NsdManager, info: NsdServiceInfo) {
+        nsd.resolveService(info, object : NsdManager.ResolveListener {
+            override fun onServiceResolved(s: NsdServiceInfo) {
+                val ip = s.host?.hostAddress ?: return
+                runOnUiThread { connect(ip) }
+            }
+            override fun onResolveFailed(s: NsdServiceInfo, error: Int) = show("Could not reach that TV. Try again")
+        })
+    }
+
+    /** Tries the TV remote port on every address of the hotspot or Wi-Fi network. */
+    private fun scan(found: (String) -> Unit, done: () -> Unit) = thread {
+        val mobile = listOf("rmnet", "ccmni", "seth", "pdp", "wwan", "clat", "tun", "ppp", "dummy")
+        val mine = runCatching {
+            NetworkInterface.getNetworkInterfaces().toList()
+                .filter { n -> n.isUp && !n.isLoopback && mobile.none { it in n.name } }
+                .flatMap { it.inetAddresses.toList() }
+                .filter { it is Inet4Address && it.isSiteLocalAddress }
+                .mapNotNull { it.hostAddress }
+        }.getOrDefault(emptyList())
+        val pool = Executors.newFixedThreadPool(64)
+        for (own in mine) for (n in 1..254) {
+            val ip = own.substringBeforeLast('.') + ".$n"
+            if (ip != own) pool.execute {
+                runCatching { Socket().use { it.connect(InetSocketAddress(ip, 6466), 700) } }
+                    .onSuccess { runOnUiThread { found(ip) } }
+            }
+        }
+        pool.shutdown()
+        pool.awaitTermination(30, TimeUnit.SECONDS)
+        runOnUiThread(done)
+    }
+
+    private fun connect(ip: String) {
+        getPreferences(MODE_PRIVATE).edit().putString("ip", ip).apply()
+        link?.close()
+        show("Connecting…")
+        link = WifiLink(ip, { done -> runOnUiThread { ask("Code shown on TV", "", done) } }, ::show)
     }
 
     private fun ask(title: String, initial: String, done: (String) -> Unit) {
@@ -234,6 +323,7 @@ class MainActivity : Activity() {
     /** Spoken commands press keys; anything else is typed on the TV. */
     override fun onActivityResult(request: Int, result: Int, data: Intent?) {
         super.onActivityResult(request, result, data)
+        if (request == 3) { if (result == RESULT_OK) bluetooth(); return }
         if (request != 2) return
         val said = data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull() ?: return
         val commands = mapOf("up" to 19, "down" to 20, "left" to 21, "right" to 22, "ok" to 23,

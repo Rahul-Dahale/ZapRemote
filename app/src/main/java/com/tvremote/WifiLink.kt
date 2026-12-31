@@ -4,6 +4,8 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import java.io.*
 import java.math.BigInteger
+import java.net.InetSocketAddress
+import java.net.Socket
 import java.security.*
 import java.security.cert.X509Certificate
 import java.security.interfaces.RSAPublicKey
@@ -32,16 +34,22 @@ class WifiLink(
                     message = socket!!.inputStream.message()
                 }
             } catch (e: Exception) {
-                if (!closed) status("Wi-Fi error: ${e.message}. Tap Wi-Fi to retry")
+                if (!closed) status("Wi-Fi error: ${e.message}. Use the same Wi-Fi as the TV, then retry")
             }
         }
     }
 
     private fun open(ctx: SSLContext): ByteArray {
-        val s = ctx.socketFactory.createSocket(host, 6466) as SSLSocket
+        val s = dial(ctx, 6466)
         socket = s
         s.startHandshake()
         return s.inputStream.message()
+    }
+
+    private fun dial(ctx: SSLContext, port: Int): SSLSocket {
+        val plain = Socket()
+        plain.connect(InetSocketAddress(host, port), 5000)
+        return ctx.socketFactory.createSocket(plain, host, port, true) as SSLSocket
     }
 
     private fun tls(): SSLContext {
@@ -66,7 +74,7 @@ class WifiLink(
     }
 
     private fun pair(ctx: SSLContext) {
-        (ctx.socketFactory.createSocket(host, 6467) as SSLSocket).use { s ->
+        dial(ctx, 6467).use { s ->
             s.startHandshake()
             fun send(field: Int, body: ByteArray) {
                 write(s.outputStream, num(1, 2) + num(2, 200) + bytes(field, body))

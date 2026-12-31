@@ -5,6 +5,7 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.bluetooth.*
 import android.content.Intent
+import android.provider.Settings
 import java.util.concurrent.Executors
 
 /** The phone acts as a Bluetooth keyboard and media remote (HID device). */
@@ -13,6 +14,9 @@ class BtLink(private val act: Activity, private val status: (String) -> Unit) : 
     private val adapter = act.getSystemService(BluetoothManager::class.java).adapter
     private var hid: BluetoothHidDevice? = null
     private var tv: BluetoothDevice? = null
+    private var dialog: AlertDialog? = null
+    private var registered = false
+    private var closed = false
     private val io = Executors.newSingleThreadExecutor()
 
     // Report 1 = keyboard, report 2 = consumer control
@@ -29,10 +33,11 @@ class BtLink(private val act: Activity, private val status: (String) -> Unit) : 
 
     private val callback = object : BluetoothHidDevice.Callback() {
         override fun onAppStatusChanged(device: BluetoothDevice?, registered: Boolean) {
-            if (registered) pick() else status("Bluetooth remote not registered")
+            this@BtLink.registered = registered
+            if (registered && tv == null) pick()
         }
         override fun onConnectionStateChanged(device: BluetoothDevice, state: Int) {
-            if (state == BluetoothProfile.STATE_CONNECTED) { tv = device; status("Bluetooth: ${device.name}") }
+            if (state == BluetoothProfile.STATE_CONNECTED) { tv = device; dialog?.dismiss(); status("Bluetooth: ${device.name}") }
             if (state == BluetoothProfile.STATE_DISCONNECTED) { tv = null; status("Bluetooth disconnected") }
         }
     }
@@ -40,24 +45,50 @@ class BtLink(private val act: Activity, private val status: (String) -> Unit) : 
     init {
         val ok = adapter.getProfileProxy(act, object : BluetoothProfile.ServiceListener {
             override fun onServiceConnected(profile: Int, proxy: BluetoothProfile) {
+                if (closed) { adapter.closeProfileProxy(profile, proxy); return }
                 hid = proxy as BluetoothHidDevice
-                val sdp = BluetoothHidDeviceAppSdpSettings("ZapRemote", "Remote", "TVRemote",
-                    BluetoothHidDevice.SUBCLASS1_COMBO, descriptor)
-                hid?.registerApp(sdp, null, null, act.mainExecutor, callback)
+                register()
             }
-            override fun onServiceDisconnected(profile: Int) { hid = null }
+            override fun onServiceDisconnected(profile: Int) { hid = null; registered = false }
         }, BluetoothProfile.HID_DEVICE)
-        if (!ok) status("This phone does not support Bluetooth remote mode")
+        if (!ok) status("No Bluetooth remote support on this phone. Use Wi-Fi")
+        act.window.decorView.postDelayed({
+            if (hid == null && !closed) status("No Bluetooth remote support on this phone. Use Wi-Fi")
+        }, 5000)
     }
 
+    private fun register() {
+                val sdp = BluetoothHidDeviceAppSdpSettings("ZapRemote", "Remote", "TVRemote",
+                    BluetoothHidDevice.SUBCLASS1_COMBO, descriptor)
+        if (hid?.registerApp(sdp, null, null, act.mainExecutor, callback) != true)
+            status("Bluetooth not ready. Close other remote apps and try again")
+    }
+
+    fun resume() { if (!registered) register() }
+    fun choose() { if (registered) pick() else register() }
+
     private fun pick() {
+        dialog?.dismiss()
         val paired = adapter.bondedDevices.toList()
-        AlertDialog.Builder(act).setTitle("Choose your TV")
-            .setItems(paired.map { it.name }.toTypedArray()) { _, i -> hid?.connect(paired[i]) }
-            .setPositiveButton("Pair new TV") { _, _ ->
-                status("On TV: add a Bluetooth accessory and pick this phone")
-                act.startActivity(Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE))
-            }.show()
+        if (paired.isEmpty()) return pairNew()
+        dialog = AlertDialog.Builder(act).setTitle("Tap your TV")
+            .setItems(paired.map { it.name ?: it.address }.toTypedArray()) { _, i ->
+                status("Connecting to ${paired[i].name}…")
+                hid?.connect(paired[i])
+            }
+            .setPositiveButton("Pair new TV") { _, _ -> pairNew() }.show()
+    }
+
+    private fun pairNew() {
+        status("Phone name: ${adapter.name}")
+        dialog = AlertDialog.Builder(act).setTitle("Pair new TV")
+            .setMessage("On TV: Settings > Remotes & accessories > Pair accessory.\n\nThen tap Make visible and choose \"${adapter.name}\" on the TV.\n\nNot listed? Tap Phone settings, pair with the TV there, then come back.")
+            .setPositiveButton("Make visible") { _, _ ->
+                act.startActivity(Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE)
+                    .putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, 300))
+            }
+            .setNegativeButton("Phone settings") { _, _ -> act.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) }
+            .show()
     }
 
     private fun usage(c: Int) = when (c) {
@@ -97,6 +128,8 @@ class BtLink(private val act: Activity, private val status: (String) -> Unit) : 
     }
 
     override fun close() {
+        closed = true
+        dialog?.dismiss()
         io.shutdown()
         val h = hid ?: return
         tv?.let { h.disconnect(it) }
